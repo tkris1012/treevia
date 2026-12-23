@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import {
-  addMember, updateMember, deleteMember, restoreMember,
+  addMember, insertMemberAbove, updateMember, deleteMember, restoreMember,
   createChart, createSampleChart, renameChart, deleteChart,
   getSharedChartForCopy, getUserPlan, getChartCount, createChartFromSharedMembers,
   removeBookmark, renameBookmark,
@@ -414,6 +414,55 @@ export const useStore = create((set, get) => ({
       set({ selectedId: newId, panelOpen: true })
     } catch (e) {
       console.error('addNode failed', e)
+    } finally {
+      setSyncStatus('synced')
+    }
+  },
+
+  // --- 割り込み追加（埋まっている枠の間に新しいメンバーを入れる） ---
+  insertTarget: null, // { parentId, position }
+  openInsert: (parentId, position) => {
+    const { plan, members } = get()
+    // 上限に達しているなら、左右を選ばせる前に案内する
+    if (!canAddMoreMembers(plan, Object.keys(members).length)) {
+      get().showUpgrade('members')
+      return
+    }
+    set({ insertTarget: { parentId, position } })
+  },
+  closeInsert: () => set({ insertTarget: null }),
+
+  // parentId の position 側にいる人の上に新メンバーを入れ、その人（配下ごと）を
+  // 新メンバーの childPosition 側につなぐ。成功したら true
+  insertNode: async (parentId, position, childPosition) => {
+    const { user, currentChartId, plan, members, pushUndo, setSyncStatus } = get()
+    if (!user || !currentChartId || !members[parentId]) return false
+    const child = Object.values(members).find((m) => m.parentId === parentId && m.position === position)
+    if (!child) return false
+    if (!canAddMoreMembers(plan, Object.keys(members).length)) {
+      get().showUpgrade('members')
+      return false
+    }
+
+    pushUndo()
+    setSyncStatus('syncing')
+    try {
+      const newId = await insertMemberAbove(user.uid, currentChartId, {
+        name: '新メンバー',
+        role: '',
+        job: '',
+        photo: null,
+        parentId,
+        position,
+        collapsed: false,
+      }, child.id, childPosition)
+      set({ selectedId: newId, panelOpen: true })
+      return true
+    } catch (e) {
+      console.error('insertNode failed', e)
+      // 何も変わっていないので、積んだ「元に戻す」を取り除く
+      set((s) => ({ undoStack: s.undoStack.slice(1) }))
+      return false
     } finally {
       setSyncStatus('synced')
     }
