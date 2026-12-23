@@ -26,18 +26,27 @@ gcloud functions deploy stripeWebhook \
   --set-env-vars="STRIPE_PRICE_LIGHT=${STRIPE_PRICE_LIGHT},STRIPE_PRICE_PRO=${STRIPE_PRICE_PRO}" \
   --set-secrets=STRIPE_SECRET_KEY=STRIPE_SECRET_KEY:latest,STRIPE_WEBHOOK_SECRET=STRIPE_WEBHOOK_SECRET:latest
 
+# ライト→プロの切り替え画面を出すときにプロの price ID を使うので、こちらにも必ず渡す
 echo "=== createPortalSession をデプロイ ==="
 gcloud functions deploy createPortalSession \
   --region="$REGION" --gen2 --project="$PROJECT" \
   --runtime="$RUNTIME" --source=functions --entry-point=createPortalSession \
   --trigger-http --allow-unauthenticated --max-instances=3 \
+  --set-env-vars="STRIPE_PRICE_LIGHT=${STRIPE_PRICE_LIGHT},STRIPE_PRICE_PRO=${STRIPE_PRICE_PRO}" \
   --set-secrets=STRIPE_SECRET_KEY=STRIPE_SECRET_KEY:latest
 
-echo "=== デプロイ後の設定確認（price IDが正しいか目視で確認） ==="
-gcloud functions describe stripeWebhook \
-  --region="$REGION" --gen2 --project="$PROJECT" \
-  --format="yaml(serviceConfig.environmentVariables)"
+echo "=== デプロイ後の設定確認（2つとも price ID が正しいか自動で照合） ==="
+for fn in stripeWebhook createPortalSession; do
+  light=$(gcloud functions describe "$fn" --region="$REGION" --gen2 --project="$PROJECT" \
+    --format="value(serviceConfig.environmentVariables.STRIPE_PRICE_LIGHT)")
+  pro=$(gcloud functions describe "$fn" --region="$REGION" --gen2 --project="$PROJECT" \
+    --format="value(serviceConfig.environmentVariables.STRIPE_PRICE_PRO)")
+  if [ "$light" != "$STRIPE_PRICE_LIGHT" ] || [ "$pro" != "$STRIPE_PRICE_PRO" ]; then
+    echo "❌ $fn の price ID が違います: light=${light:-（なし）} / pro=${pro:-（なし）}"
+    exit 1
+  fi
+  echo "OK  $fn: light=$light / pro=$pro"
+done
 
 echo ""
-echo "✅ デプロイ完了。上の STRIPE_PRICE_LIGHT / STRIPE_PRICE_PRO が"
-echo "   ${STRIPE_PRICE_LIGHT} / ${STRIPE_PRICE_PRO} と一致しているか確認してください。"
+echo "✅ デプロイ完了。price ID は2つとも正しく設定されています。"

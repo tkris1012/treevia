@@ -268,6 +268,12 @@ functions.http('createPortalSession', async (req, res) => {
     // 価格をプロに変える確認画面を開く。差額は Stripe が日割りで計算する。
     // 切り替え後は customer.subscription.updated が Webhook に届き、plan が pro になる。
     if (req.body && req.body.flow === 'upgrade_pro') {
+      // price ID が無いまま進むと、プロに変わらない画面を出してしまう
+      if (!process.env.STRIPE_PRICE_PRO) {
+        console.error('切り替え: STRIPE_PRICE_PRO が未設定です。functions/deploy.sh で再デプロイしてください。')
+        res.status(500).json({ error: 'portal_failed' })
+        return
+      }
       const subId = snap.data().stripeSubscriptionId
       if (!subId) {
         console.warn(`切り替え: stripeSubscriptionId なし uid=${uid}`)
