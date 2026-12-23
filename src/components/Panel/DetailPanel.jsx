@@ -14,6 +14,7 @@ export default function DetailPanel() {
   const members = useStore((s) => s.members)
   const saveNode = useStore((s) => s.saveNode)
   const addNode = useStore((s) => s.addNode)
+  const openInsert = useStore((s) => s.openInsert)
   const deleteNode = useStore((s) => s.deleteNode)
   const roles = useStore((s) => s.roles)
   const openRoleManager = useStore((s) => s.openRoleManager)
@@ -130,10 +131,12 @@ export default function DetailPanel() {
     setPanelOpen(false)
   }
 
-  // 子メンバーを追加（追加後は新メンバーが選択され、このパネルがそのまま開く）
+  // 子メンバーを追加（追加後は新メンバーが選択され、このパネルがそのまま開く）。
+  // すでに埋まっている側は、今いる人との間に割り込ませる
   function handleAddChild(position) {
     if (!selectedId) return
-    addNode(selectedId, position)
+    if (position === 'left' ? hasLeft : hasRight) openInsert(selectedId, position)
+    else addNode(selectedId, position)
   }
 
   // このメンバーを削除（確認ダイアログ経由。既定は繰り上げ、チェックで配下ごと削除も可）
@@ -353,17 +356,17 @@ export default function DetailPanel() {
           <div style={{ paddingTop: 12, borderTop: '1px solid #F0F0F0', display: 'flex', gap: 6 }}>
             <button
               onClick={() => handleAddChild('left')}
-              disabled={hasLeft}
+              title={hasLeft ? '左の人との間に、新しいメンバーを入れる' : undefined}
               style={addBtnStyle(hasLeft)}
             >
-              ＋ 左に追加
+              {hasLeft ? '左に割り込む' : '＋ 左に追加'}
             </button>
             <button
               onClick={() => handleAddChild('right')}
-              disabled={hasRight}
+              title={hasRight ? '右の人との間に、新しいメンバーを入れる' : undefined}
               style={addBtnStyle(hasRight)}
             >
-              ＋ 右に追加
+              {hasRight ? '右に割り込む' : '＋ 右に追加'}
             </button>
             <button
               onClick={handleDeleteMember}
@@ -470,13 +473,14 @@ const INPUT = {
 }
 const LINK_BTN = { fontSize: 12, color: '#6B7280', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textDecoration: 'underline' }
 
-function addBtnStyle(disabled) {
+// 空いている側は「追加」（緑）、埋まっている側は「割り込む」（紫）
+function addBtnStyle(filled) {
   return {
     flex: 1, padding: '9px 6px', borderRadius: 8,
-    border: '1px solid #A7F3D0',
-    background: disabled ? '#F3F4F6' : 'white',
+    border: `1px solid ${filled ? '#DDD6FE' : '#A7F3D0'}`,
+    background: 'white',
     fontSize: 14, fontWeight: 600,
-    color: disabled ? '#9CA3AF' : '#059669',
-    cursor: disabled ? 'not-allowed' : 'pointer',
+    color: filled ? '#7C3AED' : '#059669',
+    cursor: 'pointer',
   }
 }

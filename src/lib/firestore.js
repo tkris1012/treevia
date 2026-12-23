@@ -212,6 +212,22 @@ export async function addMember(uid, chartId, data) {
   return ref.id
 }
 
+// 親とその子の間に新しいメンバーを割り込ませる。
+// 作成とつなぎ替えを1回のバッチで書く（片方だけ成功して、配下が切れたり重なったりしないように）。
+export async function insertMemberAbove(uid, chartId, data, childId, childPosition) {
+  const ref = doc(membersCol(uid, chartId))
+  const batch = writeBatch(db)
+  batch.set(ref, { ...data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+  batch.update(memberDoc(uid, chartId, childId), {
+    parentId: ref.id,
+    position: childPosition,
+    updatedAt: serverTimestamp(),
+  })
+  await batch.commit()
+  touchChart(uid, chartId)
+  return ref.id
+}
+
 export async function updateMember(uid, chartId, memberId, data) {
   await updateDoc(memberDoc(uid, chartId, memberId), {
     ...data,
