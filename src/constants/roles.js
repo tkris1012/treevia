@@ -56,12 +56,25 @@ export function buildRoleRank(roles = []) {
   return rank
 }
 
-// フィルタ選択肢（「○○以上」）。リスト順＝階級。
-export function buildFilterOptions(roles = []) {
+// フィルタの値: 'ALL' | 役職ID（その役職以上）| 'only:役職ID'（その役職だけ）
+const ONLY = 'only:'
+
+// フィルタ選択肢。リスト順＝階級。
+export function buildFilterGroups(roles = []) {
   return [
-    { value: 'ALL', label: '全表示' },
-    ...roles.map((r) => ({ value: r.id, label: `${r.name} 以上` })),
+    { label: 'この役職以上', options: roles.map((r) => ({ value: r.id, label: `${r.name} 以上` })) },
+    { label: 'この役職だけ', options: roles.map((r) => ({ value: ONLY + r.id, label: `${r.name} だけ` })) },
   ]
+}
+
+// フィルタの条件に合うかを判定する関数を返す。
+// 全表示のとき、または役職が削除されて存在しないときは null（＝絞り込まない）
+export function filterMatcher(filter, roleRank = {}) {
+  if (!filter || filter === 'ALL') return null
+  const only = filter.startsWith(ONLY)
+  const id = only ? filter.slice(ONLY.length) : filter
+  if (!(id in roleRank)) return null
+  return only ? (m) => m.role === id : (m) => (roleRank[m.role] ?? 0) >= roleRank[id]
 }
 
 export function genRoleId() {

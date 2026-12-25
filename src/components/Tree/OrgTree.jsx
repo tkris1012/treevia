@@ -7,8 +7,8 @@ import { useStore } from '../../store/useStore.js'
 import { navigateToList } from '../../store/useSync.js'
 import { useAuthUser } from '../../lib/useAuthUser.js'
 import { getBookmark, getUserPlan } from '../../lib/firestore.js'
-import { useTreeLayout, NODE_W, collectDescendants, getSlotPos } from './useTreeLayout.js'
-import { buildFilterOptions } from '../../constants/roles.js'
+import { useTreeLayout, NODE_W, DOT_SIZE, collectDescendants, getSlotPos } from './useTreeLayout.js'
+import { buildFilterGroups } from '../../constants/roles.js'
 import { canUseShare, canPrint } from '../../constants/plans.js'
 import ShareModal from '../UI/ShareModal.jsx'
 import PrintModal from '../UI/PrintModal.jsx'
@@ -141,7 +141,7 @@ export default function OrgTree() {
     return () => { cancelled = true }
   }, [isReadOnly, viewerAuthUser])
 
-  const filterOptions   = buildFilterOptions(roles)
+  const filterGroups    = buildFilterGroups(roles)
 
   const [shareOpen, setShareOpen] = useState(false)
   const [printOpen, setPrintOpen] = useState(false)
@@ -181,7 +181,26 @@ export default function OrgTree() {
     }
   }
 
-  const { positions, childMap, hiddenChildrenMap } = useTreeLayout()
+  // フィルタ中の「つなぎ役の点」のうち、タップして開いているもの（先頭の人の ID）
+  const [openDots, setOpenDots] = useState(() => new Set())
+  useEffect(() => { setOpenDots(new Set()) }, [roleFilter, currentChartId])
+  function toggleDot(id) {
+    setOpenDots((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+  }
+
+  const { positions, childMap, hiddenChildrenMap, parentOf, dots, opened } = useTreeLayout(openDots)
+
+  // 実際に埋まっている枠。フィルタで隠れている人がいる側に「＋」を出さないよう、
+  // 表示用の childMap ではなく全メンバーから作る
+  const filledSlots = useMemo(() => {
+    const r = {}
+    Object.values(members).forEach((m) => { if (m.parentId) (r[m.parentId] ||= {})[m.position] = true })
+    return r
+  }, [members])
   const containerRef = useRef(null)
   const svgRef       = useRef(null)
 
@@ -208,6 +227,7 @@ export default function OrgTree() {
 
   // Click vs drag
   const pointerRef = useRef(null) // { id, startX, startY, moved }
+  const dotDownRef = useRef(null) // つなぎ役の点を押した位置 [x, y]
 
   // ノード上にいるかフラグ（パンとの排他制御）
   const onNodeRef = useRef(false)
@@ -307,7 +327,7 @@ export default function OrgTree() {
     const xs = Object.values(positions).map((p) => p.x)
     const ys = Object.values(positions).map((p) => p.y)
     const minX = Math.min(...xs), maxX = Math.max(...xs) + NODE_W
-    const minY = Math.min(...ys), maxY = Math.max(...ys) + 72
+    const minY = Math.min(...ys), maxY = Math.max(...Object.values(positions).map((p) => p.y + p.h))
     const svgW = svgRef.current.clientWidth
     const svgH = svgRef.current.clientHeight
     const treeW = maxX - minX || 1
@@ -345,17 +365,16 @@ export default function OrgTree() {
     if (!d) return []
     const zones = []
     Object.keys(members).forEach((parentId) => {
-      if (draggedDescendants.has(parentId)) return
+      if (draggedDescendants.has(parentId) || dots[parentId]) return
       ;['left', 'right'].forEach((pos) => {
-        const cm = childMap[parentId] || {}
-        if (cm[pos]) return
+        if (filledSlots[parentId]?.[pos]) return
         const slotPos = getSlotPos(positions, childMap, parentId, pos)
         if (!slotPos) return
         zones.push({ parentId, position: pos, x: slotPos.x, y: slotPos.y })
       })
     })
     return zones
-  }, [dragRef.current, members, childMap, positions, draggedDescendants]) // eslint-disable-line
+  }, [dragRef.current, members, childMap, positions, draggedDescendants, dots, filledSlots]) // eslint-disable-line
 
   const dropZonesRef = useRef([])
   dropZonesRef.current = dropZones
@@ -425,7 +444,9 @@ export default function OrgTree() {
     const wasDragging = pointerRef.current.moved
     pointerRef.current = null
 
-    if (!wasDragging) {
+    if (!wasDragging && opened[id]) {
+      if (longPressId !== id) toggleDot(opened[id])
+    } else if (!wasDragging) {
       // 閲覧モード・ロック中は編集パネルを開かない
       if (!editDisabled && longPressId !== id) {
         setSelectedId(id)
@@ -526,18 +547,19 @@ export default function OrgTree() {
   const edges = useMemo(() => {
     const lines = []
     Object.values(members).forEach((m) => {
-      if (!m.parentId || !positions[m.parentId] || !positions[m.id]) return
-      const pp = positions[m.parentId], cp = positions[m.id]
-      const x1 = pp.x + NODE_W / 2, y1 = pp.y + 72
+      const parentId = parentOf[m.id]
+      if (!parentId || !positions[parentId] || !positions[m.id]) return
+      const pp = positions[parentId], cp = positions[m.id]
+      const x1 = pp.x + NODE_W / 2, y1 = pp.y + pp.h
       const x2 = cp.x + NODE_W / 2, y2 = cp.y
       const midY = (y1 + y2) / 2
 
       // 親が単一子（このノードのみ）の場合は、左右どちらか側に屈曲を入れる
-      const parentChildren = childMap[m.parentId] || {}
+      const parentChildren = childMap[parentId] || {}
       const onlyChild = !!parentChildren.left !== !!parentChildren.right
 
       let d
-      if (onlyChild) {
+      if (onlyChild && !dots[m.id]) {
         // 子の上端の左寄り or 右寄りに侵入させて、左右どちらに付いてるかを線で表現
         const isLeftSlot = m.position === 'left'
         const entryX = isLeftSlot ? cp.x + NODE_W * 0.25 : cp.x + NODE_W * 0.75
@@ -548,7 +570,7 @@ export default function OrgTree() {
       lines.push({ id: m.id, d })
     })
     return lines
-  }, [members, positions, childMap])
+  }, [members, positions, childMap, parentOf, dots])
 
   const drag            = dragRef.current
   const activeControlId = hoveredId || longPressId
@@ -571,15 +593,18 @@ export default function OrgTree() {
     <div style={{ ...BAR_CHIP, display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, pointerEvents: 'auto' }}>
       <span style={{ fontSize: 12, color: '#6B7280', fontWeight: 600 }}>フィルタ</span>
       <select
-        value={roleFilter}
+        value={filterGroups.some((g) => g.options.some((o) => o.value === roleFilter)) ? roleFilter : 'ALL'}
         onChange={(e) => setRoleFilter(e.target.value)}
         style={{
           fontSize: 13, padding: '3px 6px', border: '1px solid #E5E7EB',
           borderRadius: 6, background: 'white', cursor: 'pointer', outline: 'none',
         }}
       >
-        {filterOptions.map((opt) => (
-          <option key={opt.value} value={opt.value}>{opt.label}</option>
+        <option value="ALL">全表示</option>
+        {roles.length > 0 && filterGroups.map((g) => (
+          <optgroup key={g.label} label={g.label}>
+            {g.options.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+          </optgroup>
         ))}
       </select>
     </div>
@@ -754,6 +779,11 @@ export default function OrgTree() {
       )}
 
       {/* メンバーゼロガイド */}
+      {!isEmpty && !Object.keys(positions).length && (
+        <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', pointerEvents: 'none', color: '#6B7280', fontSize: 15 }}>
+          この条件に合う人はいません
+        </div>
+      )}
       {isEmpty && !isLoading && (
         <div style={{
           position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
@@ -808,6 +838,28 @@ export default function OrgTree() {
             <path key={e.id} d={e.d} fill="none" stroke="#C4C4C4" strokeWidth={2} />
           ))}
 
+          {/* フィルタ中のつなぎ役：点。タップでまとめた人のカードを出す */}
+          {Object.entries(dots).map(([id, group]) => {
+            const pos = positions[id]
+            if (!pos) return null
+            const cx = pos.x + NODE_W / 2, cy = pos.y + DOT_SIZE / 2
+            return (
+              <g key={`dot-${id}`} data-dot={id} style={{ cursor: 'pointer' }}
+                onPointerDown={(e) => { e.stopPropagation(); dotDownRef.current = [e.clientX, e.clientY] }}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  // 画面を動かそうとしてドラッグしたときは開かない
+                  const d = dotDownRef.current
+                  if (d && Math.hypot(e.clientX - d[0], e.clientY - d[1]) > DRAG_THRESHOLD) return
+                  toggleDot(id)
+                }}>
+                <title>{group.map((g) => members[g]?.name || '（名前なし）').join(' → ')}</title>
+                <rect x={cx - 50} y={cy - 24} width={100} height={48} fill="transparent" pointerEvents="all" />
+                <circle cx={cx} cy={cy} r={DOT_SIZE / 2} fill="#9CA3AF" stroke="white" strokeWidth={2} />
+              </g>
+            )
+          })}
+
           {/* ドロップゾーン */}
           {drag && dropZones.map((z) => {
             const isOver = z.parentId === drag.overParentId && z.position === drag.overPosition
@@ -822,7 +874,7 @@ export default function OrgTree() {
           {/* オーバーレイ rect（全インタラクション） */}
           {Object.values(members).map((m) => {
             const pos = positions[m.id]
-            if (!pos) return null
+            if (!pos || dots[m.id]) return null
             const isRoot = isRootNode(m, members)
             return (
               <rect key={`r-${m.id}`}
@@ -840,12 +892,13 @@ export default function OrgTree() {
           })}
 
           {/* ホバー／長押しコントロール */}
-          {activeControlId && positions[activeControlId] && !drag && (() => {
+          {activeControlId && positions[activeControlId] && !dots[activeControlId] && !drag && (() => {
             const id  = activeControlId
             const m   = members[id]
             const pos = positions[id]
             const cm  = childMap[id] || {}
-            const collapsible = true  // 全ノードで折りたたみ可
+            const filled = filledSlots[id] || {}
+            const collapsible = !opened[id]  // 点から開いたカードは、タップで点に戻す
             const isCollapsed = !!m?.collapsed
             // 折りたたみ中 or 閲覧モードでは子追加・削除できない
             const showAddButtons = !isCollapsed && !editDisabled
@@ -858,7 +911,7 @@ export default function OrgTree() {
                 onClick={(e) => e.stopPropagation()}
               >
                 {/* ＋左 */}
-                {showAddButtons && !cm.left && (
+                {showAddButtons && !filled.left && (
                   <g style={{ cursor: 'pointer' }} onClick={(e) => handleAddClick(e, id, 'left')}>
                     <circle cx={pos.x + NODE_W * 0.28} cy={pos.y + 72 + 22} r={14}
                       fill="white" stroke="#10B981" strokeWidth={2} />
@@ -868,7 +921,7 @@ export default function OrgTree() {
                   </g>
                 )}
                 {/* ＋右 */}
-                {showAddButtons && !cm.right && (
+                {showAddButtons && !filled.right && (
                   <g style={{ cursor: 'pointer' }} onClick={(e) => handleAddClick(e, id, 'right')}>
                     <circle cx={pos.x + NODE_W * 0.72} cy={pos.y + 72 + 22} r={14}
                       fill="white" stroke="#10B981" strokeWidth={2} />
@@ -944,9 +997,9 @@ export default function OrgTree() {
         }}>
           {Object.values(members).map((m) => {
             const pos = positions[m.id]
-            if (!pos) return null
+            if (!pos || dots[m.id]) return null
             return (
-              <div key={m.id} style={{ position: 'absolute', left: pos.x, top: pos.y, pointerEvents: 'none' }}>
+              <div key={m.id} style={{ position: 'absolute', left: pos.x, top: pos.y, pointerEvents: 'none', opacity: opened[m.id] ? 0.7 : 1 }}>
                 <TreeNode
                   member={m}
                   isRoot={isRootNode(m, members)}
